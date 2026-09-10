@@ -427,11 +427,16 @@ async def retry_pending_once(bot) -> None:
                 pass
 
             try:
-                from utils.diller import get_user_diller_name
-                diller_name = (
-                    await get_user_diller_name(int(row["user_id"]))
-                    if row.get("user_id") else None
-                ) or "—"
+                from utils.diller import (
+                    get_diller_name_by_id,
+                    get_user_diller_name,
+                )
+                # Manba — guruh diller_id (row["diller_id"]).
+                # Sender diller nomi fallback sifatida ishlatiladi.
+                diller_name = await get_diller_name_by_id(int(diller_id)) or None
+                if not diller_name and row.get("user_id"):
+                    diller_name = await get_user_diller_name(int(row["user_id"]))
+                diller_name = diller_name or "—"
             except Exception:
                 diller_name = "—"
 

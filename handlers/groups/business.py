@@ -589,6 +589,7 @@ async def handle_group_prodleniya(message: types.Message):
     chat_diller_id = chat_row.get("diller_id")
     if chat_diller_id is None:
         return
+    chat_diller_name = chat_row.get("diller_name")
 
     entries = parse_prodleniya_text(message.text or "")
     if not entries:
@@ -601,7 +602,7 @@ async def handle_group_prodleniya(message: types.Message):
     # Другие чаты продолжают работать независимо (лок per-chat).
     async with _get_prod_chat_lock(message.chat.id):
         await _process_prodleniya_locked(
-            message, entries, chat_diller_id
+            message, entries, chat_diller_id, chat_diller_name
         )
 
 
@@ -609,13 +610,17 @@ async def _process_prodleniya_locked(
     message: types.Message,
     entries: list,
     chat_diller_id: int,
+    chat_diller_name: Optional[str],
 ) -> None:
     """Actual per-entry processing — must run under the chat's prodleniya
     lock so that a burst of messages inside one chat doesn't hit APIs in
     parallel and get throttled."""
     user = message.from_user
     full_name = html.escape(user.full_name)
-    diller_name_sender = await get_user_diller_name(user.id) or "—"
+    # Manba — guruhga bog'langan diller (chats.diller_id → dillers.name).
+    # Xabar yuborgan foydalanuvchi shaxsiy diller sifatida ro'yxatdan
+    # o'tmagan bo'lishi mumkin — o'shanda sender diller nomiga fallback.
+    diller_name_display = chat_diller_name or await get_user_diller_name(user.id) or "—"
 
     enqueue_ctx = {
         "chat_id": message.chat.id,
@@ -699,7 +704,7 @@ async def _process_prodleniya_locked(
                 biz_name = o.business_name or "—"
                 summary = (
                     "🔒 <b>Обновлена дата блокировки</b>\n"
-                    f"<b>Diller:</b> {html.escape(str(diller_name_sender))}\n"
+                    f"<b>Diller:</b> {html.escape(str(diller_name_display))}\n"
                     f"<b>От:</b> {full_name} "
                     f"(id: <code>{user.id}</code>)\n\n"
                     f"<b>Фискальный номер:</b> <code>{html.escape(fn)}</code>\n"

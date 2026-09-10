@@ -157,7 +157,12 @@ class Database:
         return await self.execute(sql, chat_id, status, fetchrow=True)
 
     async def get_chat(self, chat_id: int):
-        sql = "SELECT * FROM chats WHERE chat_id = $1"
+        sql = """
+        SELECT c.*, d.name AS diller_name
+        FROM chats c
+        LEFT JOIN dillers d ON d.id = c.diller_id
+        WHERE c.chat_id = $1
+        """
         return await self.execute(sql, chat_id, fetchrow=True)
 
     async def set_chat_diller(self, chat_id: int, diller_id: int):

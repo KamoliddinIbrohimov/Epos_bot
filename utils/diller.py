@@ -18,3 +18,15 @@ async def get_user_diller_name(user_id: int) -> Optional[str]:
     if row and row.get("name"):
         return row["name"]
     return None
+
+
+async def get_diller_name_by_id(diller_id: Optional[int]) -> Optional[str]:
+    """Return the diller name for a given diller_id (e.g. chat_row['diller_id']).
+    Group prodleniya: sender may not be a registered diller, so we fall back
+    to the diller wired to the group itself."""
+    if diller_id is None:
+        return None
+    row = await db.get_diller(diller_id)
+    if row and row.get("name"):
+        return row["name"]
+    return None
