@@ -15,7 +15,6 @@ from keyboards.default.admin import (
     SETTINGS_BTN,
 )
 from loader import bot, db, dp
-from utils.date_utils import adjust_block_date
 from utils.diller import get_user_diller_name
 from utils.epos_api import EposAPIError, authed_http, epos_api
 from utils.notify_groups import notify_log_groups
@@ -188,15 +187,10 @@ async def pick_business_date(
     business = data.get("business") or {}
     business_id = data.get("business_id")
 
-    original_date = picked.date() if hasattr(picked, "date") else picked
-    holidays = await db.get_holidays()
-    adjusted = adjust_block_date(original_date, holidays)
-    blocked_date = adjusted.strftime("%Y-%m-%d")
-    date_note = (
-        f"\n\n📝 Дата скорректирована: {original_date} → {blocked_date}"
-        if adjusted != original_date
-        else ""
-    )
+    # Private chat: sanani tanlagan holda, hech qanday adjust yo'q
+    # (weekend/holiday skip va 1-chi kun random faqat guruh oqimida).
+    picked_date = picked.date() if hasattr(picked, "date") else picked
+    blocked_date = picked_date.strftime("%Y-%m-%d")
 
     payload = {
         key: _flatten_fk(business.get(key))
@@ -218,7 +212,6 @@ async def pick_business_date(
     await callback.message.edit_text(
         "✅ Business успешно обновлён\n\n"
         + _summary(name, tin, branch, blocked_date)
-        + date_note
     )
 
     user = callback.from_user
