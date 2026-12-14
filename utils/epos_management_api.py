@@ -16,6 +16,8 @@ OTP / verificationToken не требуются для аккаунтов без
 """
 
 import asyncio
+import base64
+import json
 import logging
 import time
 from datetime import date, timedelta
@@ -384,3 +386,45 @@ class EposManagementAPI:
 
 
 epos_mgmt_api = EposManagementAPI()
+
+
+def jwt_exp(token: Optional[str]) -> Optional[int]:
+    """JWT ichidagi `exp` (unix vaqt). Imzo tekshirilmaydi — faqat muddatni bilish uchun."""
+    try:
+        part = token.split(".")[1]
+        part += "=" * (-len(part) % 4)
+        return int(json.loads(base64.urlsafe_b64decode(part))["exp"])
+    except Exception:
+        return None
+
+
+async def token_refresh_worker(*, interval_sec: int = 1800, margin_sec: int = 3600):
+    """Token muddati tugashidan `margin_sec` oldin uni oldindan yangilaydi.
+
+    Startup'da token allaqachon yangilangani uchun birinchi tekshiruv
+    `interval_sec` dan keyin. Login yiqilsa adminlarga faqat bir marta
+    xabar beriladi, holat tiklanguncha takrorlanmaydi.
+    """
+    from utils.notify_errors import notify_admins_error
+
+    failing = False
+    logging.info("mgmt token refresh worker started (interval=%ss, margin=%ss)",
+                 interval_sec, margin_sec)
+    while True:
+        await asyncio.sleep(interval_sec)
+        try:
+            exp = jwt_exp(await db.get_setting(TOKEN_KEY))
+            if exp is None or exp - time.time() < margin_sec:
+                await epos_mgmt_api.refresh_token()
+                logging.info("mgmt token oldindan yangilandi")
+            if failing:
+                logging.info("mgmt token yangilash tiklandi")
+            failing = False
+        except Exception as e:
+            logging.error("mgmt token oldindan yangilanmadi: %s", e)
+            if not failing:
+                await notify_admins_error(
+                    "Management API: tokenni oldindan yangilab bo'lmadi",
+                    extra=f"{e}\n\n.env dagi EPOS_MGMT_PHONE / EPOS_MGMT_PASSWORD ni tekshiring.",
+                )
+            failing = True

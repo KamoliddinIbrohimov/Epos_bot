@@ -7,7 +7,7 @@ from aiogram import executor, types
 from data import config
 from loader import dp, db, bot
 import middlewares, filters, handlers
-from utils.epos_management_api import epos_mgmt_api
+from utils.epos_management_api import epos_mgmt_api, token_refresh_worker
 from utils.notify_admins import on_startup_notify
 from utils.notify_errors import notify_admins_error
 from utils.prodleniya_service import retry_worker
@@ -47,6 +47,7 @@ async def on_startup(dispatcher):
         # Фоновый воркер: перепроигрывает prodleniya-запросы, у которых
         # management API отвалился транзиентно. Живёт до конца процесса.
         asyncio.create_task(retry_worker(bot, interval_sec=120))
+        asyncio.create_task(token_refresh_worker())
     except asyncpg.InvalidPasswordError as e:
         logging.error(
             "DB auth failed: DB_PASS из .env не совпадает с паролем, "
