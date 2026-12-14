@@ -233,7 +233,12 @@ def _install_stubs():
 
     # asyncpg
     apg = types.ModuleType("asyncpg")
+    apg.Connection = object
+    apg_pool = types.ModuleType("asyncpg.pool")
+    apg_pool.Pool = object
+    apg.pool = apg_pool
     sys.modules["asyncpg"] = apg
+    sys.modules["asyncpg.pool"] = apg_pool
 
     # environs
     env = types.ModuleType("environs")
@@ -403,6 +408,30 @@ def test_retry_worker_diller_name():
 # ============================================================
 
 
+def test_enqueue_prodleniya_date():
+    print("\n[7] enqueue_prodleniya: target_iso matni DATE uchun date ga aylanadi")
+    _install_stubs()
+    from datetime import date
+    from utils.db_api.postgresql import Database
+
+    captured = {}
+
+    async def fake_execute(self, sql, *args, **kw):
+        captured["args"] = args
+        return 1
+
+    Database.execute = fake_execute
+    db_ = Database()
+    asyncio.run(db_.enqueue_prodleniya(
+        chat_id=-100, message_id=1, user_id=2, diller_id=3,
+        fiscal_id="YZ231006044472", target_iso="2027-02-02", error="x",
+    ))
+    arg = captured["args"][5]
+    check("6-argument date obyekti (str emas)", isinstance(arg, date), detail=repr(arg))
+    check("sana qiymati saqlangan", arg == date(2027, 2, 2))
+    check("date da toordinal bor (asyncpg date_encode shuni chaqiradi)", hasattr(arg, "toordinal"))
+
+
 def main():
     tests = [
         test_private_chat_no_adjust,
@@ -411,6 +440,7 @@ def main():
         test_fallback_logic,
         test_5xx_handling,
         test_retry_worker_diller_name,
+        test_enqueue_prodleniya_date,
     ]
     for t in tests:
         try:

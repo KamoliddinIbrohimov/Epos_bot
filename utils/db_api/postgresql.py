@@ -1,3 +1,5 @@
+from datetime import date
+
 import asyncpg
 from asyncpg import Connection
 from asyncpg.pool import Pool
@@ -240,6 +242,8 @@ class Database:
         target_iso: str,
         error: str,
     ):
+        # asyncpg DATE ustuniga faqat date obyektini qabul qiladi, matnni emas.
+        target_date = date.fromisoformat(str(target_iso)[:10])
         sql = """
         INSERT INTO prodleniya_pending
             (chat_id, message_id, user_id, diller_id, fiscal_id,
@@ -249,7 +253,7 @@ class Database:
         """
         return await self.execute(
             sql, chat_id, message_id, user_id, diller_id,
-            fiscal_id, target_iso, error[:1000],
+            fiscal_id, target_date, error[:1000],
             fetchval=True,
         )
 
