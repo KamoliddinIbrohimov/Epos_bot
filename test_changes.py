@@ -432,6 +432,46 @@ def test_enqueue_prodleniya_date():
     check("date da toordinal bor (asyncpg date_encode shuni chaqiradi)", hasattr(arg, "toordinal"))
 
 
+def test_diagnostics():
+    print("\n[8] /log va /mgmt: log buferi, render_log, describe_token")
+    _install_stubs()
+    import base64, importlib.util, json, logging, time
+    from utils.misc.logging import RECENT_LOGS
+
+    RECENT_LOGS.clear()
+    logging.getLogger("test").error("mgmt auth failed [400]: <parol noto'g'ri>")
+    logging.getLogger("aiogram.dispatcher").info("Update id=1 is handled")
+    try:
+        raise ValueError("boom")
+    except ValueError:
+        logging.getLogger("test").exception("enqueue failed")
+    check("ERROR yozuvi buferga tushadi", any("mgmt auth failed" in ln for ln in RECENT_LOGS))
+    check("aiogram INFO shovqini buferga tushmaydi", not any("Update id=1" in ln for ln in RECENT_LOGS))
+    check("exception turi qatorga qo'shiladi", any("ValueError: boom" in ln for ln in RECENT_LOGS))
+
+    spec = importlib.util.spec_from_file_location(
+        "diag_under_test", ROOT / "handlers" / "users" / "diagnostics.py")
+    diag = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(diag)
+
+    out = diag.render_log(RECENT_LOGS, "MGMT")
+    check("filtr katta-kichik harfga qaramaydi", "mgmt auth failed" in out and "enqueue" not in out)
+    check("HTML escape qilinadi", "&lt;parol" in out and "<parol" not in out)
+    check("bo'sh natija xabari", "topilmadi" in diag.render_log(RECENT_LOGS, "yoq-narsa"))
+    many = [f"qator {i} " + "x" * 200 for i in range(300)]
+    big = diag.render_log(many)
+    check("uzun log Telegram chegarasiga sig'adi", len(big) < 4096, detail=f"len={len(big)}")
+    check("eng oxirgi qatorlar ko'rsatiladi", "qator 299" in big and "qator 0 " not in big)
+
+    def jwt(exp):
+        enc = lambda o: base64.urlsafe_b64encode(json.dumps(o).encode()).decode().rstrip("=")
+        return f"{enc({'alg': 'x'})}.{enc({'exp': int(exp)})}.s"
+    check("token yo'q", diag.describe_token(None) == "bazada yo'q")
+    check("buzuq token", "buzuq" in diag.describe_token("ESKI-TOKEN"))
+    check("muddati o'tgan token", "muddati o'tgan" in diag.describe_token(jwt(time.time() - 60)))
+    check("amaldagi token", "soat qoldi" in diag.describe_token(jwt(time.time() + 5 * 3600)))
+
+
 def main():
     tests = [
         test_private_chat_no_adjust,
@@ -441,6 +481,7 @@ def main():
         test_5xx_handling,
         test_retry_worker_diller_name,
         test_enqueue_prodleniya_date,
+        test_diagnostics,
     ]
     for t in tests:
         try:

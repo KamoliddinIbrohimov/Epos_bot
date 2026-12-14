@@ -1,6 +1,7 @@
 from . import help
 from . import start
 from . import admin
+from . import diagnostics
 from . import business
 from . import calendar_demo
 from . import dillers
