@@ -16,7 +16,7 @@ from keyboards.default.admin import (
 )
 from loader import bot, db, dp
 from utils.diller import get_user_diller_name
-from utils.epos_api import EposAPIError, authed_http, epos_api
+from utils.epos_api import EposAPIError, EposAPIServerError, authed_http, epos_api
 from utils.notify_groups import notify_log_groups
 from utils.state_control import prompt_continue_or_exit, save_prompt
 
@@ -124,6 +124,16 @@ async def find_business_by_name(message: types.Message, state: FSMContext):
     try:
         token = await epos_api.get_token()
         response = await get_business_by_name(name, token)
+    except EposAPIServerError as e:
+        # 5xx — retry allaqachon bo'lgan (utils/epos_api.py da). Endi
+        # foydalanuvchiga toza xabar. Batafsil xatolik logga tushdi.
+        logging.error("find_business server error for %r: %s", name, e)
+        await message.answer(
+            "⚠️ Server hozir javob bermayapti (500).\n"
+            "Bir necha daqiqadan keyin qayta urinib ko'ring.\n"
+            f"Fiskal: <code>{html.escape(name)}</code>"
+        )
+        return
     except EposAPIError as e:
         await message.answer(f"⚠️ get_business_by_name: {html.escape(str(e))}")
         return

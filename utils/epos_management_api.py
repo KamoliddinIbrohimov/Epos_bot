@@ -38,6 +38,10 @@ class EposMgmtAPIError(Exception):
     pass
 
 
+class EposMgmtServerError(EposMgmtAPIError):
+    """5xx dan api.management.epos.uz — backend serverside error."""
+
+
 class EposMgmtCashdeskNotFound(EposMgmtAPIError):
     """GET /v1/cashdesks/fiscal/{id} 404 — fiscal ID management'da yo'q."""
 
@@ -45,6 +49,19 @@ class EposMgmtCashdeskNotFound(EposMgmtAPIError):
 class EposMgmtFiscalModuleNotFound(EposMgmtAPIError):
     """PATCH block-date 404 FISCAL_MODULE_NOT_FOUND — cashdesk bor lekin
     fiskal modul o'chirilgan/detach bo'lgan. Retry befoyda."""
+
+
+def _clean_error_body(text: str, max_len: int = 200) -> str:
+    """Django HTML 500 sahifasini user-facing xatolikdan olib tashlash."""
+    stripped = (text or "").strip()
+    if stripped.startswith("<"):
+        return f"[HTML javob, {len(stripped)} bayt — server ichki xatosi]"
+    if len(stripped) > max_len:
+        return stripped[:max_len] + f"... (jami {len(stripped)} bayt)"
+    return stripped
+
+
+_MGMT_RETRY_5XX_SLEEP_SEC = 1.5
 
 
 def _to_day_first(date_str: str) -> str:
@@ -200,24 +217,51 @@ class EposManagementAPI:
             else f"{self.base_url}/{path.lstrip('/')}"
         )
         token = await self.get_token()
+        is_idempotent = method.upper() in ("GET", "HEAD")
+        # 3 urinish: 401/403 refresh + 5xx retry alohida-alohida iste'mol
+        # qilinishi mumkin bo'lgani uchun.
+        retried_auth = False
+        retried_5xx = False
 
-        for attempt in range(2):
+        for attempt in range(3):
             headers = {"Authorization": f"Bearer {token}"}
             session = self._get_session()
             async with session.request(
                 method, url, json=json, headers=headers
             ) as resp:
                 text = await resp.text()
-                if resp.status in (401, 403) and attempt == 0:
+                status = resp.status
+
+                if status in (401, 403) and not retried_auth:
                     logging.warning(
                         "mgmt %s -> [%s], refreshing token and retrying",
-                        url, resp.status,
+                        url, status,
                     )
                     token = await self.refresh_token()
+                    retried_auth = True
                     continue
-                if resp.status >= 400:
+
+                if 500 <= status < 600 and is_idempotent and not retried_5xx:
+                    logging.warning(
+                        "mgmt 5xx: %s %s [%s], retrying after %.1fs. body=%r",
+                        method, url, status, _MGMT_RETRY_5XX_SLEEP_SEC, text[:500],
+                    )
+                    await asyncio.sleep(_MGMT_RETRY_5XX_SLEEP_SEC)
+                    retried_5xx = True
+                    continue
+
+                if status >= 400:
+                    clean = _clean_error_body(text)
+                    if 500 <= status < 600:
+                        logging.error(
+                            "mgmt 5xx (final): %s %s [%s]. body=%r",
+                            method, url, status, text[:1000],
+                        )
+                        raise EposMgmtServerError(
+                            f"{method} {url} [{status}]: {clean}"
+                        )
                     raise EposMgmtAPIError(
-                        f"{method} {url} [{resp.status}]: {text}"
+                        f"{method} {url} [{status}]: {clean}"
                     )
                 if not text:
                     return None
@@ -226,7 +270,7 @@ class EposManagementAPI:
                 except (aiohttp.ContentTypeError, ValueError):
                     return text
 
-        raise EposMgmtAPIError(f"{method} {url}: auth retry exhausted")
+        raise EposMgmtAPIError(f"{method} {url}: retry exhausted")
 
     # ---------------------------------------------------------------
     # High-level endpoints

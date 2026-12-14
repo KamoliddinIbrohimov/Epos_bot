@@ -315,6 +315,67 @@ def test_fallback_logic():
 # ============================================================
 
 
+def test_5xx_handling():
+    print("\n[6] 5xx handling: HTML tozalash + retry logikasi")
+    _install_stubs()
+
+    # Ikkala moduldan _clean_error_body ni to'g'ridan import qilamiz.
+    from utils.epos_api import (
+        EposAPIError,
+        EposAPIServerError,
+        _clean_error_body as clean_api,
+    )
+    from utils.epos_management_api import (
+        EposMgmtAPIError,
+        EposMgmtServerError,
+        _clean_error_body as clean_mgmt,
+    )
+
+    check(
+        "EposAPIServerError -> EposAPIError subclass",
+        issubclass(EposAPIServerError, EposAPIError),
+    )
+    check(
+        "EposMgmtServerError -> EposMgmtAPIError subclass",
+        issubclass(EposMgmtServerError, EposMgmtAPIError),
+    )
+
+    # HTML detektatsiya
+    html_body = "<!doctype html><html><body>Server Error (500)</body></html>"
+    cleaned = clean_api(html_body)
+    check(
+        "HTML javob marker'ga aylantiriladi",
+        cleaned.startswith("[HTML javob,") and "bayt" in cleaned,
+        detail=f"got: {cleaned!r}",
+    )
+
+    # Long text → truncated
+    long_body = "x" * 500
+    cleaned = clean_api(long_body)
+    check(
+        "Uzun matn 200 belgigacha kesiladi + jami bayt ko'rsatiladi",
+        cleaned.startswith("x" * 200) and "500 bayt" in cleaned,
+        detail=f"len(cleaned)={len(cleaned)}",
+    )
+
+    # Short text → as-is
+    short = "not found"
+    check(
+        "Qisqa matn o'zgarishsiz qaytariladi",
+        clean_api(short) == "not found",
+    )
+
+    # Bo'sh
+    check("Bo'sh matn '' qaytaradi", clean_api("") == "")
+    check("None matn '' qaytaradi", clean_api(None) == "")
+
+    # Mgmt xuddi shu ishlaydi
+    check(
+        "mgmt _clean_error_body HTML detekt qiladi",
+        clean_mgmt(html_body).startswith("[HTML javob,"),
+    )
+
+
 def test_retry_worker_diller_name():
     print("\n[5] Retry worker: get_diller_name_by_id(diller_id) ishlatiladi")
     _install_stubs()
@@ -348,6 +409,7 @@ def main():
         test_get_chat_sql,
         test_group_diller_name_wiring,
         test_fallback_logic,
+        test_5xx_handling,
         test_retry_worker_diller_name,
     ]
     for t in tests:

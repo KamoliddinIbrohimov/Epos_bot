@@ -24,6 +24,29 @@ class EposAPIError(Exception):
     pass
 
 
+class EposAPIServerError(EposAPIError):
+    """5xx dan api.epos.uz — backend ichida exception, bot xatosi emas.
+    Odatda tez o'tib ketadi (server restart, load), lekin ba'zi fiskal
+    formatlarida barqaror qaytishi mumkin (backend bug)."""
+
+
+def _clean_error_body(text: str, max_len: int = 200) -> str:
+    """User uchun xatolik matnini tozalash.
+
+    Django'ning odatiy 500 sahifasi ~200 bayt HTML — foydalanuvchiga
+    ochib bermaymiz, marker qo'yamiz. To'liq matn logga tushadi.
+    """
+    stripped = (text or "").strip()
+    if stripped.startswith("<"):
+        return f"[HTML javob, {len(stripped)} bayt — server ichki xatosi]"
+    if len(stripped) > max_len:
+        return stripped[:max_len] + f"... (jami {len(stripped)} bayt)"
+    return stripped
+
+
+_GET_RETRY_5XX_SLEEP_SEC = 1.5
+
+
 class EposAPI:
     def __init__(self):
         self.base_url = config.EPOS_API_URL.rstrip("/")
@@ -153,23 +176,46 @@ class EposAPI:
             else f"{self.base_url}/{path.lstrip('/')}"
         )
         token = await self.get_token()
+        is_idempotent = method.upper() in ("GET", "HEAD")
 
-        headers = {"Authorization": f"Token {token}"}
-        session = self._get_session()
-        async with session.request(
-            method, url, json=json, headers=headers
-        ) as resp:
-            text = await resp.text()
-            if resp.status >= 400:
-                raise EposAPIError(
-                    f"{method} {url} [{resp.status}]: {text}"
-                )
-            if not text:
-                return None
-            try:
-                return await resp.json(content_type=None)
-            except (aiohttp.ContentTypeError, ValueError):
-                return text
+        for attempt in range(2):
+            headers = {"Authorization": f"Token {token}"}
+            session = self._get_session()
+            async with session.request(
+                method, url, json=json, headers=headers
+            ) as resp:
+                text = await resp.text()
+                status = resp.status
+
+                if 500 <= status < 600 and attempt == 0 and is_idempotent:
+                    logging.warning(
+                        "epos_api.request 5xx: %s %s [%s], retrying after %.1fs. body=%r",
+                        method, url, status, _GET_RETRY_5XX_SLEEP_SEC, text[:500],
+                    )
+                    await asyncio.sleep(_GET_RETRY_5XX_SLEEP_SEC)
+                    continue
+
+                if status >= 400:
+                    clean = _clean_error_body(text)
+                    if 500 <= status < 600:
+                        logging.error(
+                            "epos_api.request 5xx (final): %s %s [%s]. body=%r",
+                            method, url, status, text[:1000],
+                        )
+                        raise EposAPIServerError(
+                            f"{method} {url} [{status}]: {clean}"
+                        )
+                    raise EposAPIError(
+                        f"{method} {url} [{status}]: {clean}"
+                    )
+                if not text:
+                    return None
+                try:
+                    return await resp.json(content_type=None)
+                except (aiohttp.ContentTypeError, ValueError):
+                    return text
+
+        raise EposAPIError(f"{method} {url}: retry exhausted")
 
     async def get_business(self, virtual_number: str) -> Any:
         """Fetch business info by virtual_number (zavod number)."""
@@ -293,18 +339,20 @@ async def authed_http(
     json: Optional[dict] = None,
 ) -> Any:
     """
-    HTTP-вызов с заголовком `Authorization: Token <token>` и автообновлением
-    токена на 401: один раз дергает `epos_api.refresh_token()` и повторяет.
+    HTTP-вызов с заголовком `Authorization: Token <token>`.
 
-    Используется отдельными standalone-функциями (`get_dillers`,
-    `get_business_by_name`, `update_business`, `update_branch`,
-    `create_branch` и т.п.), которым нужен явно передаваемый токен, но
-    при этом обновление на 401 тоже нужно.
+    Retry qoidalari:
+      * 401 — bir marta `epos_api.refresh_token()` va qaytadan urinish.
+      * 5xx (faqat GET uchun — idempotent) — kichik pauza bilan bir marta
+        retry. Idempotent bo'lmagan methodlar (POST/PUT/PATCH) retry qilinmaydi:
+        API o'zgarishlarini takrorlash xavfli (masalan, ikki marta update).
+      * Boshqa 4xx — darhol xatolik.
 
-    Возвращает распарсенный JSON, либо строку (если ответ не JSON), либо
-    None (пустой ответ). На любой статус >= 400 (кроме первого 401) бросает
-    EposAPIError.
+    5xx darajali javoblar HTML sahifa bo'lishi mumkin (Django default 500 page).
+    User-facing xatolik matnida HTML tozalanadi; to'liq matn logga tushadi.
     """
+    is_idempotent = method.upper() in ("GET", "HEAD")
+
     for attempt in range(2):
         headers = {"Authorization": f"Token {token}"}
         async with aiohttp.ClientSession(
@@ -314,13 +362,34 @@ async def authed_http(
                 method, url, headers=headers, json=json
             ) as resp:
                 text = await resp.text()
-                if resp.status == 401 and attempt == 0:
+                status = resp.status
+
+                if status == 401 and attempt == 0:
                     token = await epos_api.refresh_token()
                     continue
-                if resp.status >= 400:
-                    raise EposAPIError(
-                        f"{method} {url} [{resp.status}]: {text}"
+
+                if 500 <= status < 600 and attempt == 0 and is_idempotent:
+                    logging.warning(
+                        "authed_http 5xx: %s %s [%s], retrying after %.1fs. body=%r",
+                        method, url, status, _GET_RETRY_5XX_SLEEP_SEC, text[:500],
                     )
+                    await asyncio.sleep(_GET_RETRY_5XX_SLEEP_SEC)
+                    continue
+
+                if status >= 400:
+                    clean = _clean_error_body(text)
+                    if 500 <= status < 600:
+                        logging.error(
+                            "authed_http 5xx (final): %s %s [%s]. body=%r",
+                            method, url, status, text[:1000],
+                        )
+                        raise EposAPIServerError(
+                            f"{method} {url} [{status}]: {clean}"
+                        )
+                    raise EposAPIError(
+                        f"{method} {url} [{status}]: {clean}"
+                    )
+
                 if not text:
                     return None
                 try:
@@ -328,4 +397,4 @@ async def authed_http(
                 except (aiohttp.ContentTypeError, ValueError):
                     return text
 
-    raise EposAPIError(f"{method} {url}: auth retry exhausted")
+    raise EposAPIError(f"{method} {url}: retry exhausted")
