@@ -129,3 +129,5 @@ dmypy.json
 .pyre/
 .idea/*
 .env
+# Hisobotlar — mahalliy ishchi papka, bot kodidan ajratilgan
+hisobotlar/
