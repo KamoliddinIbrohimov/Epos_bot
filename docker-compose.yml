@@ -20,6 +20,11 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+    logging: &default-logging
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   tgbot:
     container_name: bot
@@ -34,6 +39,7 @@ services:
       - botnet
     env_file:
       - ".env"
+    logging: *default-logging
 
 networks:
   botnet:
