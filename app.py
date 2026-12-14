@@ -7,10 +7,25 @@ from aiogram import executor, types
 from data import config
 from loader import dp, db, bot
 import middlewares, filters, handlers
+from utils.epos_management_api import epos_mgmt_api
 from utils.notify_admins import on_startup_notify
 from utils.notify_errors import notify_admins_error
 from utils.prodleniya_service import retry_worker
 from utils.set_bot_commands import set_default_commands
+
+
+async def _refresh_mgmt_token_on_startup():
+    # Bazadagi eski token o'rniga .env dagi parol bilan yangisini oladi.
+    # Yiqilsa bot to'xtamaydi — Cazad tomoni ishlashda davom etishi kerak.
+    try:
+        await epos_mgmt_api.refresh_token()
+        logging.info("Management: startup'da yangi token olindi")
+    except Exception as e:
+        logging.error("Management: startup'da login yiqildi: %s", e)
+        await notify_admins_error(
+            "Management API: bot ishga tushganda login yiqildi",
+            extra=f"{e}\n\n.env dagi EPOS_MGMT_PHONE / EPOS_MGMT_PASSWORD ni tekshiring.",
+        )
 
 
 async def on_startup(dispatcher):
@@ -23,6 +38,8 @@ async def on_startup(dispatcher):
         await db.create_table_diller_chats()
         await db.create_table_prodleniya_pending()
         await db.create_table_holidays()
+
+        await _refresh_mgmt_token_on_startup()
 
         await set_default_commands(dispatcher)
         await on_startup_notify(dispatcher)
